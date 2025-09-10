@@ -1,0 +1,308 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-8">
+        <h2>Recent Posts</h2>
+        <div id="posts-container">
+            <div class="alert alert-info">
+                <p>Loading posts... If this message persists, check the browser console for errors.</p>
+                <p>Make sure you're logged in to see posts.</p>
+            </div>
+        </div>
+    </div>
+    
+    <div class="col-md-4">
+        {% if user.is_authenticated %}
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">Create New Post</h5>
+                <form id="post-form">
+                    {% csrf_token %}
+                    <div class="mb-3">
+                        <input type="text" class="form-control" id="post-title" placeholder="Post Title" required>
+                    </div>
+                    <div class="mb-3">
+                        <textarea class="form-control" id="post-content" rows="3" placeholder="Write your post here..." required></textarea>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Create Post</button>
+                </form>
+            </div>
+        </div>
+        {% else %}
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">Welcome to Spritle Hub Blog</h5>
+                <p class="card-text">Please <a href="{% url 'login' %}">login</a> or <a href="{% url 'signup' %}">sign up</a> to create posts and comments.</p>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<div class="alert alert-info mt-3">
+    <h5>Debug Information</h5>
+    <p>JWT Token: <span id="debug-token"></span></p>
+    <p>Django Authenticated: <span id="debug-django"></span></p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function showLoginPrompt() {
+        $('#posts-container').html(`
+            <div class="alert alert-warning">
+                <h4>Please Log In</h4>
+                <p>You need to <a href="/login/">login</a> to view and create posts.</p>
+            </div>
+        `);
+    }
+    
+    function setupPostForm() {
+        $('#post-form').submit(function(e) {
+            e.preventDefault();
+            
+            const title = $('#post-title').val();
+            const content = $('#post-content').val();
+            const accessToken = localStorage.getItem('access_token');
+            
+            if (!accessToken) {
+                toastr.error('Please login first');
+                return;
+            }
+            
+            if (!title.trim() || !content.trim()) {
+                toastr.error('Please fill in both title and content');
+                return;
+            }
+            
+            createPost(title, content);
+        });
+    }
+    
+    function createPost(title, content) {
+        const accessToken = localStorage.getItem('access_token');
+        
+        $.ajax({
+            url: '/api/posts/',
+            method: 'POST',
+            headers: {
+                'Authorization': 'Bearer ' + accessToken,
+                'X-CSRFToken': getCookie('csrftoken')
+            },
+            data: {
+                title: title,
+                content: content
+            },
+            success: function(post) {
+                console.log('Post created successfully:', post);
+                toastr.success('Post created successfully');
+                $('#post-title, #post-content').val('');
+                loadPosts(); 
+            },
+            error: function(xhr) {
+                console.error('Error creating post:', xhr);
+                toastr.error('Failed to create post: ' + (xhr.responseJSON?.error || xhr.statusText));
+            }
+        });
+    }
+    
+    function loadPosts() {
+        const accessToken = localStorage.getItem('access_token');
+        
+        console.log('Loading posts with JWT token:', accessToken);
+        
+        $.ajax({
+            url: '/api/posts/',
+            method: 'GET',
+            headers: accessToken ? {
+                'Authorization': 'Bearer ' + accessToken
+            } : {},
+            success: function(posts) {
+                console.log('Posts loaded with token:', posts);
+                displayPosts(posts);
+            },
+            error: function(xhr) {
+                console.error('Error loading posts:', xhr);
+                $('#posts-container').html(`
+                    <div class="alert alert-danger">
+                        <h4>Error Loading Posts</h4>
+                        <p>Status: ${xhr.status} ${xhr.statusText}</p>
+                        <p>Please try refreshing the page.</p>
+                    </div>
+                `);
+            }
+        });
+    }
+    
+    function displayPosts(posts) {
+        if (!posts || posts.length === 0) {
+            $('#posts-container').html(`
+                <div class="alert alert-info">
+                    <h4>No Posts Yet</h4>
+                    <p>Be the first to create a post!</p>
+                </div>
+            `);
+            return;
+        }
+        
+        let postsHtml = '';
+        posts.forEach(function(post) {
+            const postDate = new Date(post.created_at);
+            const formattedDate = postDate.toLocaleDateString() + ' ' + postDate.toLocaleTimeString();
+            
+            postsHtml += `
+                <div class="card post-card mb-3" data-post-id="${post.id}">
+                    <div class="card-body">
+                        <h5 class="card-title">${escapeHtml(post.title)}</h5>
+                        <h6 class="card-subtitle mb-2 text-muted">
+                            By ${escapeHtml(post.author_name)} on ${formattedDate}
+                        </h6>
+                        <p class="card-text">${escapeHtml(post.content)}</p>
+                        
+                        <div class="comment-section mt-3">
+                            <h6>Comments</h6>
+                            <div id="comments-${post.id}">
+                                <p class="text-muted">Loading comments...</p>
+                            </div>
+                            
+                            <form class="comment-form mt-2" data-post-id="${post.id}">
+                                <div class="input-group">
+                                    <textarea class="form-control" placeholder="Add a comment..." required></textarea>
+                                    <button class="btn btn-outline-primary" type="submit">Comment</button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            `;
+        });
+        
+        $('#posts-container').html(postsHtml);
+        
+        posts.forEach(function(post) {
+            loadComments(post.id);
+        });
+    }
+    
+    function loadComments(postId) {
+        const accessToken = localStorage.getItem('access_token');
+        
+        $.ajax({
+            url: '/api/posts/' + postId + '/comments/',
+            method: 'GET',
+            headers: accessToken ? {
+                'Authorization': 'Bearer ' + accessToken
+            } : {},
+            success: function(comments) {
+                displayComments(postId, comments);
+            },
+            error: function(xhr) {
+                console.error('Error loading comments for post ' + postId + ':', xhr);
+                $('#comments-' + postId).html('<p class="text-danger">Error loading comments</p>');
+            }
+        });
+    }
+    
+    function displayComments(postId, comments) {
+        const container = $('#comments-' + postId);
+        
+        if (!comments || comments.length === 0) {
+            container.html('<p class="text-muted">No comments yet.</p>');
+            return;
+        }
+        
+        let commentsHtml = '';
+        comments.forEach(function(comment) {
+            const commentDate = new Date(comment.created_at);
+            const formattedDate = commentDate.toLocaleDateString() + ' ' + commentDate.toLocaleTimeString();
+            
+            commentsHtml += `
+                <div class="card mb-2">
+                    <div class="card-body py-2">
+                        <p class="card-text mb-0">${escapeHtml(comment.content)}</p>
+                        <small class="text-muted">By ${escapeHtml(comment.author_name)} on ${formattedDate}</small>
+                    </div>
+                </div>
+            `;
+        });
+        
+        container.html(commentsHtml);
+    }
+    
+    function handleCommentSubmit(e) {
+        e.preventDefault();
+        const form = $(e.target);
+        const postId = form.data('post-id');
+        const content = form.find('textarea').val();
+        
+        if (!content.trim()) {
+            toastr.error('Please enter a comment');
+            return;
+        }
+        
+        submitComment(postId, content, form);
+    }
+    
+    function submitComment(postId, content, form) {
+        const accessToken = localStorage.getItem('access_token');
+        
+        if (!accessToken) {
+            toastr.error('Please login to comment');
+            return;
+        }
+        
+        $.ajax({
+            url: '/api/posts/' + postId + '/comments/',
+            method: 'POST',
+            headers: {
+                'Authorization': 'Bearer ' + accessToken,
+                'X-CSRFToken': getCookie('csrftoken')
+            },
+            data: {
+                content: content
+            },
+            success: function(comment) {
+                toastr.success('Comment added successfully');
+                form.find('textarea').val('');
+                loadComments(postId);
+            },
+            error: function(xhr) {
+                console.error('Error adding comment:', xhr);
+                toastr.error('Failed to add comment: ' + (xhr.responseJSON?.error || xhr.statusText));
+            }
+        });
+    }
+    
+    function escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    $(document).ready(function() {
+        console.log('Home page loaded');
+        
+        $('#debug-token').text(localStorage.getItem('access_token') ? 'Present' : 'Missing');
+        $('#debug-django').text("{{ user.is_authenticated|yesno:'Yes,No' }}");
+        
+        const accessToken = localStorage.getItem('access_token');
+        const isDjangoAuthenticated = "{{ user.is_authenticated }}" === "True";
+        
+        console.log('JWT Token present:', !!accessToken);
+        console.log('Django authenticated:', isDjangoAuthenticated);
+        
+        if (accessToken || isDjangoAuthenticated) {
+            loadPosts();
+            setupPostForm();
+        } else {
+            showLoginPrompt();
+        }
+        
+        // Setup comment form handler
+        $(document).on('submit', '.comment-form', handleCommentSubmit);
+    });
+</script>
+{% endblock %}
